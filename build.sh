@@ -56,7 +56,11 @@ mkdir -p "$REPO/files/g3xn"
 cp "$FX/build/XXTRVL.ZIC" "$REPO/files/g3xn/XXTRVL.ZIC"
 
 echo "=== converting G3Xn variant to stock G3Xn layout (target 0x07, PEDAL 0x0b, BMP icon, INFO, pedal flag) ==="
-python3 "$REPO/tools/to_g3xn_format.py" "$REPO/files/XXTRVL_g3xn_raw.ZD2" "$REPO/files/g3xn/XXTRVL.ZD2"
+# --elf-pedal-flag: set bit 0x40 in the ELF .const row of the first parameter
+# (Cutoff), matching stock PEDAL effects (PDL_BITC SMPL / PDL_REV InLvl carry
+# 0x50). Without it the expression pedal is not bound to Cutoff and the sweep
+# does nothing. See notes/11-sweep-pedal-flag.md.
+python3 "$REPO/tools/to_g3xn_format.py" "$REPO/files/XXTRVL_g3xn_raw.ZD2" "$REPO/files/g3xn/XXTRVL.ZD2" --elf-pedal-flag
 rm -f "$REPO/files/XXTRVL_g3xn_raw.ZD2"
 
 echo ""
