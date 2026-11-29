@@ -15,13 +15,20 @@ What changes
   INFO     adds badge "PDL" + group name "PEDAL" (stock layout:
            4 zero bytes | badge[3] | group[9] | float32 dsp-load)
   PRMJ/PRME  first parameter gets "pedal":true (what stock pedal effects have)
+  ELF .const (OPT-IN, --elf-pedal-flag): first parameter's table row gets flag
+           bit 0x40 (word 12 of the 56-byte row).  Stock pedal parameters carry
+           0x50 where others carry 0x00/0x10/0x16 (PDL_BITC: SMPL 0x50; PDL_REV:
+           InLvl 0x50).  Off by default: it may change how the host writes that
+           coefficient, so enable it only after the no-sound issue is resolved.
   CRC      recomputed over data[12:-16]
 
 NOT reproduced: the 16-byte trailer.  Stock files carry 16 non-zero bytes that
 match no MD5 of any part of the file; this tool leaves it zero, as MS Plus
 builds do.  If the pedal checks it, this is the first thing to suspect.
 
-Usage: to_g3xn_format.py IN.ZD2 OUT.ZD2 [--version 1.40] [--badge PDL] [--no-pedal-flag]
+Usage: to_g3xn_format.py IN.ZD2 OUT.ZD2 [--version 1.40] [--badge PDL] [--label TRVL]
+           [--no-pedal-flag] [--elf-pedal-flag]
+Idempotent: converting an already-converted file reproduces it byte for byte.
 """
 import sys, struct, zlib, argparse, re
 
@@ -78,9 +85,36 @@ def read_chunks(d):
     if o != len(d) - 16: raise SystemExit(f"unexpected layout: chunks end at {o}, trailer at {len(d)-16}")
     return out
 
+def first_param_name(prme):
+    m = re.search(rb'"name"\s*:\s*"([^"]+)"', prme)
+    return m.group(1) if m else None
+
+def set_elf_pedal_flag(elf, name):
+    """Set 0x40 in word 12 of the .const parameter row whose name field is `name`.
+    Row layout (56 B): name[12] | max | default | max2 | 0 | handler | 0 0 0 0 | flags | 0."""
+    e = bytearray(elf)
+    shoff = struct.unpack_from('<I', e, 0x20)[0]
+    shentsize, shnum, shstrndx = struct.unpack_from('<HHH', e, 0x2e)
+    secs = [struct.unpack_from('<10I', e, shoff + i*shentsize) for i in range(shnum)]
+    stro = secs[shstrndx][4]
+    const = None
+    for sh in secs:
+        if e[stro+sh[0]:e.index(b'\0', stro+sh[0])] == b'.const': const = (sh[4], sh[5])
+    if not const: raise SystemExit('ELF has no .const section')
+    base, size = const
+    pat = name + b'\0'
+    hits = [m.start() for m in re.finditer(re.escape(pat), bytes(e[base:base+size]))]
+    rows = [h for h in hits if h + 56 <= size and struct.unpack_from('<I', e, base+h+28)[0] != 0]  # handler ptr set
+    if len(rows) != 1: raise SystemExit(f'cannot locate parameter row for {name!r} in .const (hits {hits})')
+    fo = base + rows[0] + 48
+    old = struct.unpack_from('<I', e, fo)[0]
+    struct.pack_into('<I', e, fo, old | 0x40)
+    return bytes(e), rows[0], old
+
 def set_first_pedal(b):
+    """Make the FIRST "pedal" value true (idempotent: leaves every other parameter alone)."""
     t = b.decode('latin-1')
-    t2 = re.sub(r'("pedal"\s*:\s*)false', r'\1true', t, count=1)
+    t2 = re.sub(r'("pedal"\s*:\s*)(true|false)', r'\1true', t, count=1)
     return t2.encode('latin-1')
 
 def main():
@@ -90,6 +124,8 @@ def main():
     ap.add_argument('--badge', default='PDL')
     ap.add_argument('--label', default='TRVL')
     ap.add_argument('--no-pedal-flag', action='store_true')
+    ap.add_argument('--elf-pedal-flag', action='store_true',
+                    help='also set the pedal bit (0x40) in the ELF parameter table row of the first parameter')
     a = ap.parse_args()
     d = bytearray(open(a.src, 'rb').read())
     if d[:4] != b'ZDLF': raise SystemExit('not a ZD2')
@@ -101,7 +137,13 @@ def main():
     d[95] = 0x0b; d[99] = 0x0b                       # group byte, id top byte (LE)
     d[111:122] = b'PEDAL'.ljust(11, b'\0')
     # ---- chunks ----
+    prme = next((c[1] for c in chunks if c[0] == 'PRME'), b'')
     for c in chunks:
+        if c[0] == 'DATA' and a.elf_pedal_flag:
+            nm = first_param_name(prme)
+            if nm:
+                c[1], row, old = set_elf_pedal_flag(c[1], nm)
+                print(f"ELF pedal flag: row @.const+{row:#x} ({nm.decode()}) flags {old:#x} -> {old|0x40:#x}")
         if c[0] == 'ICON': c[1] = make_icon_bmp(a.label)
         elif c[0] == 'INFO':
             dsp = c[1][-4:]
