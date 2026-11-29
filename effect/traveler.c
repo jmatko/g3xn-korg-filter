@@ -43,7 +43,10 @@ extern float _rcpsp(float);
 #define RATE_MAX   8.0f       /* max LFO rate (Hz)    */
 
 #define TWO_PI     6.2831853f
-#define TWO_PI_FS  0.14247586f   /* 2*pi/44100 : w0 = this * fc */
+#define TWO_PI_FS  0.00014247586f   /* 2*pi/44100 : w0 = this * fc
+ * NOTE: 1000x smaller than the previously-shipped constant, which was
+ * 2*pi/44.1 by mistake and made the biquad violently unstable
+ * (pole |z| ~ 1e9) -> output clamped to silence. See notes/13. */
 #define FC_SMOOTH  0.018f        /* one-pole cutoff smoothing (tau ~ 8 ms) */
 #define INV2       0.5f
 #define INV6       0.16666667f

@@ -1,5 +1,14 @@
 # 12 — Hardware report: still silent on the fixed kernel; silent even when off (2026-11-29)
 
+> **RESOLVED — see `notes/13-two-pi-fs-root-cause.md`.** TravDiag returned
+> *clean guitar*, which pointed at the real kernel's biquad math. The bug was
+> `TWO_PI_FS` being 1000× too large (`2π/44.1` instead of `2π/44100`), making
+> the filter violently unstable (pole |z| ≈ 2.5×10⁹); the output clamp then
+> zeroed ~99.8% of samples — including the *bypassed* bus, because the
+> divergent wet state contaminates the `dry*(1−fade)+wet*fade` crossfade. The
+> "silent even when off" symptom in this note is that mechanism, not a guard
+> failure. Fixed constant shipped in `files/g3xn/XXTRVL.ZD2` (CRC 0x723773ee).
+
 New pedal data and what it narrows down. Supersedes the "old kernel"
 explanation for the *current* builds (that one, see `notes/08`, explained the
 first silent file, not these). Tags: **[HW]** hardware-confirmed · **[REF]**
