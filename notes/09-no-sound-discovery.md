@@ -8,6 +8,14 @@ by which a failing kernel mutes the **entire chain**).
 Claims tagged: **[HW]** confirmed on the user's real G3Xn · **[REF]** read from
 reference code / stock files · **[SIM]** sandbox-only · **[?]** unverified/guess.
 
+> **Latest status:** `notes/12-hardware-silent-when-off.md` — the fixed
+> (`state_bytes=48`) kernel is *still* silent on the pedal, and stays silent
+> even when the effect is switched off. That narrows the cause to a persistent
+> per-block guard failure (guard-past-scratch / init-not-run / coeff-out-of-
+> range) and rules out a one-time NaN latch. `notes/11` is the sweep/pedal-flag
+> fix; `notes/10` + the committed `files/g3xn/XXDIAG.ZD2` are the decoder that
+> tells us which check trips.
+
 ## TL;DR
 
 - **[HW]** When Traveler is in the chain, the **whole chain goes silent** — not
