@@ -19,13 +19,13 @@
     {
       "name": "Cutoff",
       "max": 100,
-      "default": 50,
-      "explanation": "Base cutoff frequency, 60 Hz (0) to 8 kHz (100), log scale. Assign the expression pedal to this knob to sweep it."
+      "default": 80,
+      "explanation": "Base cutoff frequency, 60 Hz (0) to 8 kHz (100), log scale with a compressed low end for fine control. Assign the expression pedal to this knob to sweep it."
     },
     {
       "name": "Res",
       "max": 100,
-      "default": 25,
+      "default": 30,
       "explanation": "Resonance. Higher = peakier, more MS20-style ring at the cutoff."
     },
     {
@@ -37,7 +37,7 @@
     {
       "name": "Rate",
       "max": 100,
-      "default": 25,
+      "default": 0,
       "explanation": "LFO rate, 0.05 Hz (0) to 8 Hz (100)."
     }
   ]

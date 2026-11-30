@@ -122,7 +122,7 @@ int main(void)
         CHECK(peak < 8.0f, "output bounded at extremes");
     }
 
-    printf("== 4. low-pass behaviour at default cutoff (~690 Hz) ==\n");
+    printf("== 4. low-pass behaviour at cut=0.5 (~376 Hz on the shaped curve) ==\n");
     {
         float rms_lo = 0.0f, rms_hi = 0.0f; int nb = 0;
         for (float freq = 110.0f; freq <= 6000.0f + 1.0f; freq += 5890.0f) {

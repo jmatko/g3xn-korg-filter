@@ -8,10 +8,12 @@ that adds the classic "traveler" wobble to the cutoff.
 ## Control model (manifest knobs)
 | Knob | Range | Maps to |
 |------|-------|---------|
-| Cutoff | 0..100 | base cutoff frequency (log scale 60 Hz .. 8 kHz) |
-| Res    | 0..100 | resonance Q (0.5 .. ~18, the peaky MS20 sound) |
+| Cutoff | 0..100 | base cutoff frequency (60 Hz .. 8 kHz, log scale with a quadratic low-end pre-warp: `s = cut*(1-α) + α*cut²`, α = 0.5 — fine control low, full 8 kHz at pedal top) |
+| Res    | 0..100 | resonance Q (0.5 .. 25, the peaky MS20 sound) |
 | Sweep  | 0..100 | LFO depth in Hz (0 = no wobble, 100 = ±2500 Hz) |
 | Rate   | 0..100 | LFO rate 0.05 .. 8 Hz |
+
+Defaults: Cutoff 80, Res 30, Sweep 0, Rate 0.
 
 The EXPRESSION PEDAL is the G3Xn's global expression input. In a patch it is
 assigned to a knob (typically Cutoff) via the pedal's assignment screen — the

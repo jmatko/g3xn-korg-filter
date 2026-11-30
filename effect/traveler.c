@@ -37,7 +37,8 @@ extern float _rcpsp(float);
 #define FC_MIN     60.0f      /* lowest cutoff (Hz)   */
 #define FC_MAX     8000.0f    /* highest cutoff (Hz)  */
 #define Q_MIN      0.5f       /* lowest resonance     */
-#define Q_MAX      18.0f      /* highest resonance (still stable at 44.1k)  */
+#define Q_MAX      25.0f      /* highest resonance (still stable at 44.1k; RBJ is stable for Q<~100) */
+#define CUT_SHAPE  0.5f       /* low-end compression of the pedal->cutoff curve (0 = pure log) */
 #define SWEEP_MAX  2500.0f    /* max LFO depth (Hz)   */
 #define RATE_MIN   0.05f      /* min LFO rate (Hz)    */
 #define RATE_MAX   8.0f       /* max LFO rate (Hz)    */
@@ -106,9 +107,15 @@ void SH_AUDIO_FN(void **instance, void **ctx)
     if (ph < 0.0f || ph > TWO_PI)   ph = 0.0f;
 
     /* ---- map knobs to physical values ---------------------------------- */
-    /* log cutoff: fc = FC_MIN * (FC_MAX/FC_MIN)^cut  (60 .. 8000 Hz) */
-    /* exp(u) = (exp(u/4))^4; Taylor to v^6 on v = u/4 in [0, 1.22] (<0.1% err) */
-    float v  = tCut * 1.2209439f;        /* cut * ln(8000/60) / 4 */
+    /* Pedal->cutoff curve. A quadratic pre-warp compresses the low pedal
+     * range (fine control at low cutoff) so the top of the pedal reaches the
+     * full 8 kHz -- the wide Traveler sweep, with the bottom slowed down:
+     *     s = cut*(1-CUT_SHAPE) + CUT_SHAPE*cut^2      (0=cut, 1=cut^2)
+     * then the log map: fc = FC_MIN * (FC_MAX/FC_MIN)^s  (60 .. 8000 Hz).
+     * exp(u) = (exp(u/4))^4; Taylor to v^6 on v = u/4 in [0, 1.22] (<0.1% err) */
+    float sq = tCut * tCut;
+    float s  = tCut * (1.0f - CUT_SHAPE) + CUT_SHAPE * sq;
+    float v  = s * 1.2209439f;           /* s * ln(8000/60) / 4 */
     float v2 = v * v, v3 = v2 * v;
     float ev = 1.0f + v + v2 * INV2 + v3 * INV6 + v2 * v2 * INV24
              + v2 * v3 * INV120 + v3 * v3 * INV720;
