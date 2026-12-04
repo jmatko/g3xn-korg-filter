@@ -27,10 +27,10 @@
 ### Key Tools
 | Tool | Path |
 |------|------|
-| Raw MIDI client | `/home/user/zd2-project/g3xn-korg-filter/tools/g3xn_raw.py` |
-| RTMIDI test | `/home/user/zd2-project/g3xn-korg-filter/tools/test_rtmidi2.py` |
-| Strace parser | `/home/user/zd2-project/g3xn-korg-filter/tools/parse_strace_midi.py` |
-| Proxy script | `/home/user/zd2-project/g3xn-korg-filter/tools/zoom_proxy.py` |
+| Raw MIDI client | `/home/user/zd2-project/zoom-zt2-web/tools/g3xn_raw.py` |
+| RTMIDI test | `/home/user/zd2-project/zoom-zt2-web/tools/test_rtmidi2.py` |
+| Strace parser | `/home/user/zd2-project/zoom-zt2-web/tools/parse_strace_midi.py` |
+| Proxy script | `/home/user/zd2-project/zoom-zt2-web/tools/zoom_proxy.py` |
 | Strace log | `/tmp/guitarlab_strace.log` (26MB) |
 
 ### Ghidra
@@ -223,7 +223,7 @@ to capture MIDI data at the ALSA library level, then run Guitar Lab with
 ├── .wine-zoom/                   # Wine prefix (Win32)
 │   └── drive_c/Program Files/ZOOM/Guitar Lab/
 │       └── Guitar Lab.exe       # 7.4MB PE32 binary
-├── zd2-project/g3xn-korg-filter/
+├── zd2-project/zoom-zt2-web/
 │   ├── RESEARCH_NOTES.md        # THIS FILE
 │   └── tools/
 │       ├── g3xn_raw.py          # Raw ALSA MIDI client

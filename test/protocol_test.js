@@ -28,14 +28,24 @@ t('pack7/unpack7 round-trip (1..12345)', allOk);
 // 2. crc32 known vector (CRC32 of "123456789" = 0xCBF43926)
 t('crc32("123456789")=0xcbf43926', P.crc32(new TextEncoder().encode('123456789')) === 0xCBF43926);
 
-// 3. ZD2 header parse on the real Traveler file
-const zd2Path = path.join(__dirname, '..', 'files', 'g3xn', 'XXTRVL.ZD2');
-if (fs.existsSync(zd2Path)) {
-  const h = P.parseZd2Header(new Uint8Array(fs.readFileSync(zd2Path)));
-  t('ZD2 header (Traveler / group 0x0b PEDAL / id 0x0b001010)',
+// 3. ZD2 header parse on a synthetic G3Xn-layout header
+//    (the real built .ZD2 files now live in the traveler-zd2 repo; this
+//     exercises the header parser without needing a built effect)
+{
+  // Offsets per parseZd2Header: magic@0, lengthField u32@4, checksum u32@8,
+  // target u32@0x0C, version@0x59, group@0x5F, id u32@0x60, name@0x64
+  const hdr = Buffer.alloc(0x80);
+  hdr.write('ZDLF', 0, 'ascii');
+  hdr.writeUInt32LE(0x78, 0x04);         // length field (NOT file size)
+  hdr.writeUInt32LE(0xDEADBEEF, 0x08);   // checksum (not validated by header parse)
+  hdr.writeUInt32LE(0x00000091, 0x0C);   // target: G3Xn bits
+  hdr.write('1.40', 0x59, 'ascii');      // version
+  hdr[0x5F] = 0x0b;                      // group: PEDAL
+  hdr.writeUInt32LE(0x0b001010, 0x60);   // id
+  hdr.write('Traveler', 0x64, 'ascii');  // name (11 bytes, zero-padded)
+  const h = P.parseZd2Header(new Uint8Array(hdr));
+  t('ZD2 header parse (synthetic G3Xn layout)',
     h.name === 'Traveler' && h.group === 0x0b && h.id === 0x0b001010);
-} else {
-  console.log('  SKIP ZD2 header (file not found)');
 }
 
 // 4. fromU35 (disk-usage value, verified on real G3Xn reply)
@@ -152,15 +162,19 @@ t('pack7 matches mungewell reference (100 random)', packOk);
   }
 }
 
-// 9. ZD2 full-section parse on our real G3Xn and MS Plus Traveler files
+// 9. ZD2 full-section parse. The built effect files now live in the
+//    traveler-zd2 repo (jmatko/traveler-zd2); if a .ZD2 is present under
+//    files/ (e.g. copied over for a round-trip test), validate it fully.
 {
   const cases = [
     ['files/g3xn/XXTRVL.ZD2', { group: 0x0b, name: 'Traveler', version: '1.40', icon: 182 }],
     ['files/msplus/XXTRVL.ZD2', { group: 0x07, name: 'Traveler', version: '1.00', icon: 936 }],
   ];
+  let any = false;
   for (const [rel, exp] of cases) {
     const p = path.join(__dirname, '..', rel);
-    if (!fs.existsSync(p)) { console.log('  SKIP ZD2 full parse', rel); continue; }
+    if (!fs.existsSync(p)) continue;
+    any = true;
     const d = new Uint8Array(fs.readFileSync(p));
     const zd = P.parseZd2(d);
     t(`ZD2 parse ${rel}: header`, zd.header.name === exp.name && zd.header.group === exp.group && zd.header.version === exp.version);
@@ -170,6 +184,7 @@ t('pack7 matches mungewell reference (100 random)', packOk);
     t(`ZD2 parse ${rel}: INFO dspload is a float`, Number.isFinite(zd.info.dspload) && zd.info.dspload > 0);
     t(`ZD2 parse ${rel}: DATA present`, zd.sections.DATA.length > 1000);
   }
+  if (!any) console.log('  SKIP ZD2 full parse (no built .ZD2 under files/ — see traveler-zd2 repo)');
 }
 
 // 10. ZPTC parse against the golden fixtures (validated through mungewell's own
@@ -183,9 +198,11 @@ t('pack7 matches mungewell reference (100 random)', packOk);
     t(`ZPTC ${tag}: header`, z.version === exp.version && z.fxCount === exp.fx_count && z.name === exp.name && z.target === exp.target && z.lengthField === exp.length && z.size === exp.length);
     const idsOk = exp.ids.every((h, i) => z.ids[i] === parseInt(h, 16));
     t(`ZPTC ${tag}: ids`, idsOk);
+    // NOTE: the parser returns `enabled` as 0/1; the golden JSON stores
+    // booleans, so compare via Boolean() (1 === true is false).
     const fxOk = z.effects.every((e, i) => {
       const ef = exp.effects[i];
-      return e.enabled === ef.enabled && e.id === ef.id &&
+      return Boolean(e.enabled) === Boolean(ef.enabled) && e.id === ef.id &&
         [1,2,3,4,5,6,7,8,9,10,11,12].every(n => e['param' + n] === ef['param' + n]);
     });
     t(`ZPTC ${tag}: all effect bitfields`, fxOk);
