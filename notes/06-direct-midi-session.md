@@ -26,17 +26,39 @@ User said: use direct MIDI device access, forget git for now.
    in the Backup and Manage-effects buttons. Fix: treat `60 03 <size>` as exists,
    or attempt open-for-read and check reply `60 04 20`.
 
-## BLOCKER: pedal in degraded state (unresolved)
-After the pedal was reconnected to Open Terminal:
-- **Reads work** (list/disk/status).
-- **All WRITES rejected**: create `60 24` → `60 03 7a 7f 7f 7f 0f`;
-  open-write / data block → `60 03 7f 7f 7f 7f 0f`.
-- **Data READ (read-next) returns 0 bytes** (worked exactly once, then stopped).
-- Does NOT recover after 3–20 s waits.
+## RESOLVED (2026-12-04): the "degraded state" was a misdiagnosis
+The pedal is **healthy**. The earlier "degraded/error state" framing was wrong —
+when this was hypothesized, the working scripts (Zoom Effect Manager, mungewell)
+still worked, which a degraded pedal would not allow. What actually happened:
 
-This blocks both the FLST_SEQ modification test AND the XXTRVL_g3xn.ZD2 upload.
-Most likely a USB-MIDI link issue from the container (control traffic works,
-bulk data/writes don't).
+1. **`60 24` create is ALWAYS rejected** (`60 03 7a 7f 7f 7f 0f`) — this is NORMAL,
+   not a fault. mungewell and Zoom Effect Manager both send it and simply ignore
+   the reply (fire-and-forget). It is NOT a gate for uploading.
+2. **`60 20 01` open-write is accepted only when the file subsystem is in a clean
+   (terminated) state** — i.e. after a `60 09` terminate. On a fresh connection it
+   is rejected (`60 03 7f`); after a `60 09` (or after a completed download session
+   that ends in close+term) it is ACCEPTED and implicitly creates the file.
+   This is the real precondition the working scripts satisfy: mungewell downloads
+   FLST_SEQ (open-read → read → close → **term**) right before the .ZD2 upload, and
+   that trailing `60 09` is what makes the next open-write succeed.
+3. **Write encoding is pack7+crc5** (write block `60 23 40` accepted for pack7,
+   rejected/NO-REPLY for raw 8-bit) — confirmed in write_test6.log.
+4. The intermittent "PEDAL NOT RESPONDING" (write_test5/7) was the container's
+   exclusive raw-MIDI device (`/dev/snd/midiC3D0`) dropping, NOT a degraded pedal.
+
+**Working upload sequence (verified, write_test6):**
+```
+60 09                      terminate — clean file subsystem (REQUIRED before open-write)
+60 20 01 00×8 <name>       open-for-write — creates the file if absent
+60 05 00                   ack
+60 23 40 00 00 00 00 <len u14> 00 00 00 <pack7> <crc5>   per ≤512 B block
+60 05 00                   ack
+60 21 40 00 00 00 00       close
+60 09                      terminate
+```
+`60 24` create is NOT needed (always rejected; open-write creates implicitly).
+Modifying FLST_SEQ.ZT2 is a SEPARATE step mungewell does AFTER the .ZD2 upload —
+it is not a precondition for the upload.
 
 ## Next steps (when user is back)
 1. **Easiest:** use the Chromebook WebMIDI web tool (`index.html`) — it has

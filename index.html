@@ -121,8 +121,9 @@
       <button id="selftestcopy" class="ghost" disabled>Copy report</button>
     </div>
     <div class="dim" style="font-size:12.5px; margin-top:8px">
-      Probes which file extensions the pedal will create (<code>.ZIC</code> / <code>.ZIR</code> / <code>.ZD2</code> / <code>.BIN</code>),
-      then runs a full write&rarr;read&rarr;delete round-trip on the first one it accepts
+      Verifies the write path (v3): probes open-for-write (<code>60 20 01</code>) on real effect extensions
+      (<code>.ZD2</code> / <code>.ZIC</code> / <code>.BIN</code>), both fresh and after a terminate, then runs a full
+      write&rarr;read&rarr;delete round-trip on the first one that opens
       (never touches FLST_SEQ or your effects). Logs every raw SysEx reply and reports which block
       encoding the pedal uses (pack7 vs raw 8-bit), the exact status replies, and FLST_SEQ size. Cleans up after itself.
     </div>
@@ -250,9 +251,13 @@ async function downloadFile(name, opts){
   return out;
 }
 
-// ---- File WRITE protocol (mungewell file_upload, verified byte layout) ----
-//   60 24 <name cstr>            create
-//   60 20 01 00×8 <name cstr>    open for write
+// ---- File WRITE protocol (verified on G3Xn, write_test6 2026-11-27) ----
+//   60 09                       terminate — REQUIRED precondition: open-write is
+//                               rejected unless the file subsystem is clean
+//   60 24 <name cstr>           create — ALWAYS rejected on G3Xn (normal, not a
+//                               fault); mungewell & Zoom Effect Manager send it
+//                               fire-and-forget and ignore the reply, so we do too
+//   60 20 01 00×8 <name cstr>   open for write — creates the file if absent
 //   60 05 00                     ack
 //   per 512-byte block:
 //     60 23 40 00 00 00 00 <len u14> 00 00 00 <pack7> <crc5>
@@ -262,13 +267,25 @@ const delay = ms => new Promise(r => setTimeout(r, ms));
 
 async function uploadFile(name, data){
   const c = new TextEncoder().encode(name + '\x00');
-  log('upload: create '+name);
-  const cr = await request(new Uint8Array([0x60,0x24, ...c]));        // create
-  if(cr && cr[0]===0x60 && cr[1]!==0x04) throw new Error('create rejected: '+Array.from(cr.slice(0,8)).map(b=>b.toString(16)).join(' '));
+  // Required precondition (write_test6): open-write is only accepted when the
+  // file subsystem is in a clean (terminated) state. The 60 24 create is always
+  // rejected on the G3Xn — mungewell and Zoom Effect Manager send it anyway and
+  // ignore the reply, so we send it fire-and-forget instead of throwing.
+  log('upload: terminate (clean file subsystem)');
+  await request(new Uint8Array([0x60,0x09])).catch(()=>{});
+  await delay(250);
+  log('upload: create '+name+' (reply ignored)');
+  await request(new Uint8Array([0x60,0x24, ...c])).catch(()=>{});     // fire-and-forget
   await delay(250);
   log('upload: open write');
-  const ow = await request(new Uint8Array([0x60,0x20,0x01,0,0,0,0,0,0,0,0,0, ...c])); // open write
-  if(ow && ow[0]===0x60 && ow[1]!==0x04) throw new Error('open-write rejected: '+Array.from(ow.slice(0,8)).map(b=>b.toString(16)).join(' '));
+  let ow = await request(new Uint8Array([0x60,0x20,0x01,0,0,0,0,0,0,0,0,0, ...c])); // open write (creates file)
+  if(!(ow && ow[0]===0x60 && ow[1]===0x04)){
+    log('upload: open-write rejected, retrying after terminate');
+    await request(new Uint8Array([0x60,0x09])).catch(()=>{});
+    await delay(300);
+    ow = await request(new Uint8Array([0x60,0x20,0x01,0,0,0,0,0,0,0,0,0, ...c]));
+  }
+  if(!(ow && ow[0]===0x60 && ow[1]===0x04)) throw new Error('open-write rejected: '+Array.from((ow||[]).slice(0,8)).map(b=>b.toString(16)).join(' '));
   await delay(250);
   await request(new Uint8Array([0x60,0x05,0x00]));                     // ack
   await delay(250);
@@ -297,25 +314,20 @@ async function uploadFile(name, data){
   return true;
 }
 
-// ---- Protocol self-test (safe scratch file, for remote diagnosis) ----
-// Writes a throwaway SELFTST.BIN, reads it back, byte-compares, deletes it.
-// Never touches FLST_SEQ.ZT2 or any effect file. Emits a copy-pasteable report.
-// v2: probes create across the real effect extensions (mungewell only ever
-// uploads .ZD2/.ZIC/.ZIR/.ZT2 — the v1 .BIN scratch was rejected with -6, so
-// the pedal may refuse unknown extensions). First accepted name gets the full
-// round-trip; the rest are create+delete probes. .BIN kept as a control.
-const ST_NAMES = ['SELFTST.ZIC','SELFTST.ZIR','SELFTST.ZD2','SELFTST.BIN'];
+// ---- Protocol self-test v3 (safe scratch file, for remote diagnosis) ----
+// Verifies the write path on a healthy pedal. Never touches FLST_SEQ.ZT2 or
+// any effect file. Emits a copy-pasteable report.
+// v3 (2026-12-04): the v2 "create probe" was the wrong question — 60 24 create
+// is ALWAYS rejected on the G3Xn (normal, not a fault; mungewell and Zoom
+// Effect Manager send it fire-and-forget and ignore the reply). The real gate
+// is open-write (60 20 01), which is only accepted when the file subsystem is
+// in a clean (terminated) state. So v3 probes open-write directly, with and
+// without a preceding 60 09 terminate, on the real effect extensions, and runs
+// the pack7+crc5 round-trip on the first one that opens.
+const ST_NAMES = ['SELFTST.ZD2','SELFTST.ZIC','SELFTST.BIN'];
 const ST_PAYLOAD = (()=>{ const a=new Uint8Array(1000); for(let i=0;i<a.length;i++) a[i]=(i*31+7)&0xFF; return a; })();
 
 function hexBytes(b, n){ return Array.from(b, x=>x.toString(16).padStart(2,'0')).slice(0,n).join(' '); }
-
-async function stCreate(name, report){
-  const c = new TextEncoder().encode(name + '\x00');
-  const r = await request(new Uint8Array([0x60,0x24, ...c])).catch(e=>({err:e.message}));
-  const ok = !!(r && r[0]===0x60 && r[1]===0x04);
-  report.push('  create: '+hexBytes(r||[],10)+(ok?'  [OK]':'  [REJECTED]'));
-  return ok;
-}
 
 async function stDelete(name, report){
   const r = await deleteFile(name).catch(e=>({err:e.message}));
@@ -324,8 +336,55 @@ async function stDelete(name, report){
   return gone;
 }
 
+// Full write of `data` as scratch `name` with the verified sequence:
+//   [60 09 term] -> [60 24 create, reply ignored] -> 60 20 01 open-write
+//   -> 60 05 ack -> per 512B block 60 23 40 <pack7|raw> <crc5> + 60 05 ack
+//   -> 60 21 close -> 60 09 term
+// enc: 'pack7' (mungewell) or 'raw' (8-bit). opts.term=false skips the leading
+// terminate (used when the file is already open from the probe step).
+async function selftestUpload(name, data, enc, report, opts){
+  opts = opts || {};
+  const c = new TextEncoder().encode(name + '\x00');
+  const openWrite = ()=>request(new Uint8Array([0x60,0x20,0x01,0,0,0,0,0,0,0,0,0, ...c]));
+  if(opts.term !== false){
+    await request(new Uint8Array([0x60,0x09])).catch(()=>{});   // clean state (required)
+    await delay(250);
+  }
+  const cr = await request(new Uint8Array([0x60,0x24, ...c])).catch(()=>null);
+  report.push('  create: '+hexBytes(cr||[],10)+'  (reply ignored)');
+  await delay(250);
+  let ow = await openWrite();
+  report.push('  open-w: '+hexBytes(ow||[],10)+(ow&&ow[1]===0x04?'  [OK]':'  [REJECTED]'));
+  if(!(ow && ow[1]===0x04)) return false;
+  await delay(250);
+  await request(new Uint8Array([0x60,0x05,0x00]));
+  await delay(250);
+  let off = 0, blk = 0, ok = true;
+  while(off < data.length){
+    const len = Math.min(512, data.length - off);
+    const block = data.subarray(off, off+len);
+    const body = (enc==='pack7') ? P.pack7(block) : new Uint8Array(block);
+    const crc = P.checksum5(block);
+    const pkt = new Uint8Array([0x60,0x23,0x40,0x00,0x00,0x00,0x00, len&0x7F, (len>>7)&0x7F, 0x00,0x00,0x00]);
+    const out = new Uint8Array(pkt.length + body.length + crc.length);
+    out.set(pkt,0); out.set(body, pkt.length); out.set(crc, pkt.length+body.length);
+    const wr = await request(out);
+    const good = wr && wr[0]===0x60 && wr[1]===0x04;
+    report.push('  block '+blk+' ('+len+'B): '+hexBytes(wr||[],10)+(good?'  [OK]':'  [REJECTED]'));
+    if(!good) ok = false;
+    if(!good) break;
+    await request(new Uint8Array([0x60,0x05,0x00]));
+    off += len; blk++;
+    await delay(250);
+  }
+  await request(new Uint8Array([0x60,0x21,0x40,0x00,0x00,0x00,0x00])).catch(()=>{});
+  await delay(250);
+  await request(new Uint8Array([0x60,0x09])).catch(()=>{});
+  return ok;
+}
+
 // Minimal read of a whole file (mirrors downloadFile) but records raw reply
-// headers for the report. Returns {data, blocks:[{n, hdr, crcOk}]}.
+// headers for the report. Returns the reassembled Uint8Array.
 async function selftestRead(name, report){
   const c = new TextEncoder().encode(name + '\x00');
   await request(new Uint8Array([0x60,0x20,0x02,0,0,0,0,0,0,0,0,0, ...c]));
@@ -357,63 +416,14 @@ async function selftestRead(name, report){
   return out;
 }
 
-// Upload with a chosen block encoding: 'pack7' (mungewell) or 'raw' (8-bit, no pack7).
-// `precreated` = the file already exists (created in step [3]); open it directly.
-// If open-write is rejected, fall back to delete(60 24)+create(60 24)+open-write so
-// the test works under BOTH possible `60 24` semantics (create-only vs toggle).
-async function selftestUpload(name, data, enc, report, precreated){
-  const c = new TextEncoder().encode(name + '\x00');
-  const openWrite = ()=>request(new Uint8Array([0x60,0x20,0x01,0,0,0,0,0,0,0,0,0, ...c]));
-  let ow = await openWrite();
-  report.push('  open-w: '+hexBytes(ow||[],10)+(ow&&ow[1]===0x04?'  [OK]':'  [REJECTED]'));
-  if(!(ow && ow[1]===0x04)){
-    // fallback: delete then create (handles 60 24 = toggle / delete-if-exists)
-    report.push('  open-w rejected -> delete+create retry');
-    const d1 = await request(new Uint8Array([0x60,0x24, ...c])).catch(()=>null);
-    report.push('  delete: '+hexBytes(d1||[],10));
-    await delay(150);
-    const cr = await request(new Uint8Array([0x60,0x24, ...c])).catch(()=>null);
-    report.push('  create: '+hexBytes(cr||[],10)+(cr&&cr[1]===0x04?'  [OK]':'  [REJECTED]'));
-    await delay(150);
-    ow = await openWrite();
-    report.push('  open-w: '+hexBytes(ow||[],10)+(ow&&ow[1]===0x04?'  [OK]':'  [REJECTED]'));
-    if(!(ow && ow[1]===0x04)) return false;
-  }
-  await delay(250);
-  await request(new Uint8Array([0x60,0x05,0x00]));
-  await delay(250);
-  let off = 0, blk = 0, ok = true;
-  while(off < data.length){
-    const len = Math.min(512, data.length - off);
-    const block = data.subarray(off, off+len);
-    const body = (enc==='pack7') ? P.pack7(block) : new Uint8Array(block);
-    const crc = P.checksum5(block);
-    const pkt = new Uint8Array([0x60,0x23,0x40,0x00,0x00,0x00,0x00, len&0x7F, (len>>7)&0x7F, 0x00,0x00,0x00]);
-    const out = new Uint8Array(pkt.length + body.length + crc.length);
-    out.set(pkt,0); out.set(body, pkt.length); out.set(crc, pkt.length+body.length);
-    const wr = await request(out);
-    const good = wr && wr[0]===0x60 && wr[1]===0x04;
-    report.push('  block '+blk+' ('+len+'B): '+hexBytes(wr||[],10)+(good?'  [OK]':'  [REJECTED]'));
-    if(!good) ok = false;
-    if(!good) break;
-    await request(new Uint8Array([0x60,0x05,0x00]));
-    off += len; blk++;
-    await delay(250);
-  }
-  await request(new Uint8Array([0x60,0x21,0x40,0x00,0x00,0x00,0x00])).catch(()=>{});
-  await delay(250);
-  await request(new Uint8Array([0x60,0x09])).catch(()=>{});
-  return ok;
-}
-
 async function runSelfTest(){
   const report = [];
   const t0 = new Date().toISOString();
-  report.push('=== G3Xn PROTOCOL SELF-TEST v2 ' + t0 + ' ===');
+  report.push('=== G3Xn PROTOCOL SELF-TEST v3 ' + t0 + ' ===');
   report.push('port: ' + port.name);
   const fail = [];
-  let encResult = 'NOT REACHED (no extension accepted create)';
-  const accepted = [];
+  const openwResults = [];   // per name: 'name:fresh' | 'name:after-term'
+  let encResult = 'NOT REACHED (open-write rejected everywhere)';
   try{
     // [1] disk usage (read-only)
     try{
@@ -430,43 +440,72 @@ async function runSelfTest(){
       }catch(e){ fail.push('status '+nm+': '+e.message); }
     }
 
-    // [3] create probe per extension: status(absent?) -> create -> log raw reply
-    report.push('[3] create probe (60 24) per extension:');
-    for(const nm of ST_NAMES){
+    // [3] open-write probe per extension.
+    //     First name: probe FRESH (no preceding 60 09) to characterize the
+    //     fresh-state behavior, then probe AFTER 60 09 terminate (the verified
+    //     precondition). Later names: after-term only.
+    report.push('[3] open-write probe (60 20 01) per extension:');
+    for(let i=0;i<ST_NAMES.length;i++){
+      const nm = ST_NAMES[i];
       try{
         const c = new TextEncoder().encode(nm + '\x00');
         const st = await request(new Uint8Array([0x60,0x25,0x00,0x00, ...c])).catch(()=>null);
         report.push('  '+nm+' pre-status: '+hexBytes(st||[],12)+(st&&st[1]===0x03?'  [absent]':'  [PRESENT — cleaning]'));
         if(st && st[1]===0x04) await stDelete(nm, report);
-        const ok = await stCreate(nm, report);
-        if(ok) accepted.push(nm);
-      }catch(e){ report.push('  '+nm+' probe error: '+e.message); }
+        if(i===0){
+          // fresh-state probe (no 60 09 sent since connect)
+          const ow1 = await request(new Uint8Array([0x60,0x20,0x01,0,0,0,0,0,0,0,0,0, ...c])).catch(()=>null);
+          report.push('  open-w FRESH: '+hexBytes(ow1||[],10)+(ow1&&ow1[1]===0x04?'  [OK]':'  [REJECTED]'));
+          if(ow1 && ow1[1]===0x04){
+            openwResults.push(nm+':fresh');
+            // close+term to keep state clean before the after-term probe
+            await request(new Uint8Array([0x60,0x21,0x40,0x00,0x00,0x00,0x00])).catch(()=>{});
+            await request(new Uint8Array([0x60,0x09])).catch(()=>{});
+          }
+        }
+        // after-term probe (verified precondition)
+        await request(new Uint8Array([0x60,0x09])).catch(()=>{});
+        await delay(300);
+        const ow = await request(new Uint8Array([0x60,0x20,0x01,0,0,0,0,0,0,0,0,0, ...c])).catch(()=>null);
+        report.push('  open-w after-term: '+hexBytes(ow||[],10)+(ow&&ow[1]===0x04?'  [OK]':'  [REJECTED]'));
+        if(ow && ow[1]===0x04){
+          openwResults.push(nm+':after-term');
+          report.push('  => '+nm+' accepted — continuing with round-trip');
+          // close+term, then remove the probe file so [4] starts from an absent
+          // name — exactly the verified write_test6 flow (open-write creates it)
+          await request(new Uint8Array([0x60,0x21,0x40,0x00,0x00,0x00,0x00])).catch(()=>{});
+          await request(new Uint8Array([0x60,0x09])).catch(()=>{});
+          await stDelete(nm, report);
+          break;
+        }
+        // rejected: make sure no partial file lingers
+        await request(new Uint8Array([0x60,0x09])).catch(()=>{});
+      }catch(e){ report.push('  '+nm+' probe error: '+e.message); fail.push('probe '+nm+': '+e.message); }
     }
-    report.push('    accepted: ' + (accepted.length?accepted.join(', '):'NONE') + '   rejected: ' + (ST_NAMES.length-accepted.length));
+    report.push('    open-w accepted: ' + (openwResults.length?openwResults.join(', '):'NONE'));
 
-    // [4] full round-trip on the first accepted name (pack7, fallback raw)
-    if(accepted.length){
-      const nm = accepted[0];
+    // [4] full round-trip on the name that opened (re-opened from clean state)
+    const acceptedNm = openwResults.length ? openwResults[0].split(':')[0] : null;
+    if(acceptedNm){
       try{
-        report.push('[4] upload '+ST_PAYLOAD.length+'B as '+nm+' (pack7+crc5):');
-        const up = await selftestUpload(nm, ST_PAYLOAD, 'pack7', report, true);
+        report.push('[4] upload '+ST_PAYLOAD.length+'B as '+acceptedNm+' (pack7+crc5, from clean state):');
+        const up = await selftestUpload(acceptedNm, ST_PAYLOAD, 'pack7', report, {term:true});
         if(!up) throw new Error('pack7 upload rejected');
-        const back = await selftestRead(nm, report);
+        const back = await selftestRead(acceptedNm, report);
         if(back.length !== ST_PAYLOAD.length) throw new Error('read-back size mismatch: '+back.length+' vs '+ST_PAYLOAD.length);
         let firstDiff = -1;
         for(let i=0;i<back.length;i++){ if(back[i]!==ST_PAYLOAD[i]){ firstDiff=i; break; } }
         if(firstDiff < 0){
-          encResult = 'pack7+crc5 CONFIRMED (round-trip byte-identical, '+back.length+'B, '+nm+')';
+          encResult = 'pack7+crc5 CONFIRMED (round-trip byte-identical, '+back.length+'B, '+acceptedNm+')';
         } else {
           report.push('    MISMATCH at byte '+firstDiff+': sent='+hexBytes(ST_PAYLOAD.slice(firstDiff,firstDiff+16),16)+' got='+hexBytes(back.slice(firstDiff,firstDiff+16),16));
-          // [5] try raw 8-bit encoding as the alternative hypothesis
           report.push('[5] retry upload with raw 8-bit blocks (no pack7):');
-          const up2 = await selftestUpload(nm, ST_PAYLOAD, 'raw', report, false);
+          const up2 = await selftestUpload(acceptedNm, ST_PAYLOAD, 'raw', report, {term:true});
           if(!up2) throw new Error('raw upload rejected too');
-          const back2 = await selftestRead(nm, report);
+          const back2 = await selftestRead(acceptedNm, report);
           let fd2 = -1;
           for(let i=0;i<Math.min(back2.length,ST_PAYLOAD.length);i++){ if(back2[i]!==ST_PAYLOAD[i]){ fd2=i; break; } }
-          if(back2.length===ST_PAYLOAD.length && fd2<0) encResult = 'RAW 8-BIT CONFIRMED (round-trip byte-identical, '+back2.length+'B, '+nm+')';
+          if(back2.length===ST_PAYLOAD.length && fd2<0) encResult = 'RAW 8-BIT CONFIRMED (round-trip byte-identical, '+back2.length+'B, '+acceptedNm+')';
           else encResult = 'NEITHER ENCODING ROUND-TRIPS (pack7 diff@'+firstDiff+'; raw diff@'+fd2+')';
         }
       }catch(e){ encResult = 'UPLOAD PATH FAILED: '+e.message; fail.push('upload: '+e.message); }
@@ -495,7 +534,7 @@ async function runSelfTest(){
     }catch(e){ fail.push('cleanup: '+e.message); }
   }
   report.push('=== SUMMARY: ' + (fail.length ? 'FAILURES: '+fail.join(' | ') : 'ALL STEPS OK') + ' ===');
-  report.push('accepted-extensions: ' + (accepted.join(', ')||'NONE'));
+  report.push('open-write-accepted: ' + (openwResults.join(', ')||'NONE'));
   report.push('write-encoding: ' + encResult);
   const txt = report.join('\n');
   window._selftestReport = txt;

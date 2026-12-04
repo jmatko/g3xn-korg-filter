@@ -30,13 +30,17 @@ send 60 05 00 (ack)  → reply: DATA from this block (598B)
 Block 0 is special: its ack returns an error (`60 03 00 00 00 00 00`), and
 the data arrives with block 1's ack.
 
-### 3. Pedal enters error state after sessions
-After a read/write session, the pedal enters an error state where:
-- Open requests return `60 03 7f 7f 7f 7f 0f` (all-ones error)
-- All subsequent writes fail
-
-This state clears after a power cycle or a fresh connection. The download
-function now retries the open request up to 3 times with 1-second delays.
+### 3. ~~Pedal enters error state after sessions~~ — MISDIAGNOSIS (corrected 2026-12-04)
+The pedal is **healthy**; there is no error state. The real mechanism (see
+`notes/06-direct-midi-session.md`):
+- `60 20 01` open-write is only accepted when the file subsystem is in a **clean
+  (terminated) state** — after a `60 09` terminate. On a fresh connection it is
+  rejected (`60 03 7f 7f 7f 7f 0f`). A completed download session ends in
+  close+term, which is why a write right after a download works.
+- `60 24` create is ALWAYS rejected (`60 03 7a 7f 7f 7f 0f`) — normal, not a fault.
+  mungewell and Zoom Effect Manager send it and ignore the reply.
+- The "download retries the open request" workaround was masking this: the retry
+  loop eventually hit a clean state. The fix is to send `60 09` before open-write.
 
 ### 4. File size vs actual data
 FLST_SEQ.ZT2 reports size 16,950 bytes but only 9,799 bytes of actual data
@@ -58,7 +62,7 @@ unused space in the pedal's file system.
 | `disk` | ✅ | Returns disk usage |
 | `status <name>` | ✅ | Returns filename + size |
 | `download <name> <out>` | ✅ | Raw 8-bit, async data, 250ms pacing |
-| `upload <name> <in>` | ⚠️ | Protocol correct, blocked by pedal error state |
+| `upload <name> <in>` | ✅ | `60 09` → open-write → pack7+crc5 blocks (write_test6) |
 | `raw <hex>` | ✅ | Raw SysEx passthrough |
 
 ## Download Function (fixed)
@@ -70,14 +74,16 @@ The key changes to `g3xn_raw.py`:
 5. **Short block detection** — `len(raw) < 500` means end of file
 6. **File size check** — stop when `len(data) >= fsize`
 
-## Upload Blocker
-The write path is blocked by the pedal's error state. All write commands
-(create, open-write, write-block) return `60 03 7f 7f 7f 7f 0f`.
+## Upload path (resolved 2026-12-04)
+The write path is NOT blocked. Correct sequence (write_test6, verified on a
+healthy pedal):
+1. `60 09` terminate — clean file subsystem (the required precondition)
+2. `60 20 01 00×8 <name>` open-for-write — creates the file if absent
+3. `60 05 00` ack
+4. per ≤512 B block: `60 23 40 00 00 00 00 <len u14> 00 00 00 <pack7> <crc5>` + `60 05 00` ack
+5. `60 21 40 00 00 00 00` close, then `60 09` terminate
 
-Possible solutions:
-1. Power-cycle the pedal before uploading
-2. Use the WebMIDI tool (index.html) which runs in a browser
-3. Find a SysEx command that resets the pedal's error state
+Write blocks are **pack7 + crc5** (NOT raw 8-bit). `60 24` create is not needed.
 
 ## Files
 - `/tmp/FLST_SEQ_ok.ZT2` — 9,799 bytes, verified correct

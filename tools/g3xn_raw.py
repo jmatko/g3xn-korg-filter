@@ -233,57 +233,78 @@ def download(g, name, outp, verbose=False):
 
 
 def upload(g, name, data: bytes, verbose=True):
-    """Upload a file to the G3Xn.
+    """Upload a file to the G3Xn (verified write path, see notes/06 & 07).
 
-    NOTE: the G3Xn write path may be blocked when the pedal is in a degraded
-    state (all writes return 60 03 errors). Reads work fine in that state.
-    The write data is RAW 8-bit (no pack7/crc5), matching the read format.
+    Correct sequence (healthy pedal — there is NO "degraded" state):
+      1. 60 09 terminate           REQUIRED precondition: open-write is only
+                                   accepted when the file subsystem is clean.
+      2. 60 24 <name\0> create     ALWAYS rejected on the G3Xn (normal). Sent
+                                   fire-and-forget and the reply is ignored —
+                                   mungewell and Zoom Effect Manager do the same.
+      3. 60 20 01 ... open-write   creates the file if absent.
+      4. 60 05 00 ack
+      5. per <=512 B block: 60 23 40 00 00 00 00 <len u14> 00 00 00 <pack7> <crc5>
+         + 60 05 00 ack. Data is pack7-encoded with a 5-byte inverted-CRC32
+         trailer (crc5), NOT raw 8-bit.
+      6. 60 21 40 00 00 00 00 close
+      7. 60 09 terminate
     """
     nb = name.encode() + b"\x00"
-    # create (retry if pedal is in error state: 60 03 7f 7f 7f 7f 0f)
-    create_body = bytes([0x60, 0x24]) + nb
-    r = None
-    for attempt in range(3):
-        g.send(create_body)
-        r = g.read_reply(2.0)
-        # success: 60 04 24 ... ; error: 60 03 ...
-        if r and len(r) >= 3 and r[1] == 0x04:
-            break
-        if verbose: print(f"create attempt {attempt+1}:", hexdump(r, 40), file=sys.stderr)
-        time.sleep(1.0)
-        g._flush(0.5)
-    if verbose: print("create:", hexdump(r, 40), file=sys.stderr)
-    # open write (mode 0x01)
+    # 1) terminate — clean file subsystem (required before open-write)
+    g.send(bytes([0x60, 0x09]))
+    r = g.read_reply(2.0)
+    if verbose: print("term(pre):", hexdump(r, 40), file=sys.stderr)
+    time.sleep(0.25)
+    # 2) create — always rejected on the G3Xn; fire-and-forget, reply ignored
+    g.send(bytes([0x60, 0x24]) + nb)
+    r = g.read_reply(2.0)
+    if verbose: print("create:", hexdump(r, 40) + " (ignored)", file=sys.stderr)
+    time.sleep(0.25)
+    # 3) open write (mode 0x01) — creates the file if absent
     g.send(bytes([0x60, 0x20, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]) + nb)
     r = g.read_reply(2.0)
     if verbose: print("open-write:", hexdump(r, 40), file=sys.stderr)
-    # ack
+    if not (r and len(r) >= 2 and r[1] == 0x04):
+        # one retry after re-terminating (clean state may have been lost)
+        if verbose: print("open-write rejected; re-terminating and retrying", file=sys.stderr)
+        g.send(bytes([0x60, 0x09]))
+        g.read_reply(2.0)
+        time.sleep(0.3)
+        g.send(bytes([0x60, 0x20, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]) + nb)
+        r = g.read_reply(2.0)
+        if verbose: print("open-write retry:", hexdump(r, 40), file=sys.stderr)
+    if not (r and len(r) >= 2 and r[1] == 0x04):
+        raise RuntimeError("open-write rejected: " + hexdump(r, 40))
+    # 4) ack
     g.send(bytes([0x60, 0x05, 0x00]))
     r = g.read_reply(2.0)
     if verbose: print("ack:", hexdump(r, 40), file=sys.stderr)
-    # data blocks (RAW 8-bit, 512-byte chunks)
+    # 5) data blocks (pack7 + crc5, 512-byte chunks)
     BLOCK = 512
     for off in range(0, len(data), BLOCK):
         chunk = data[off:off+BLOCK]
         body = (bytes([0x60, 0x23, 0x40, 0x00, 0x00, 0x00, 0x00])
                 + u14(len(chunk)) + bytes([0x00, 0x00, 0x00])
-                + chunk)
+                + pack7(chunk) + crc5(chunk))
         g.send(body)
         r = g.read_reply(2.0)
+        if not (r and len(r) >= 2 and r[1] == 0x04):
+            raise RuntimeError(f"block {off//BLOCK} rejected: {hexdump(r, 40)}")
         # ack
         g.send(bytes([0x60, 0x05, 0x00]))
         r2 = g.read_reply(2.0)
         if verbose and (off // BLOCK) % 8 == 0:
-            print(f"  block {off//BLOCK}: send-ack={hexdump(r,24)} read-ack={hexdump(r2,24)}", file=sys.stderr)
+            print(f"  block {off//BLOCK}: ack={hexdump(r,24)} read-ack={hexdump(r2,24)}", file=sys.stderr)
         time.sleep(0.25)  # pace like Guitar Lab
-    # close
+    # 6) close
     g.send(bytes([0x60, 0x21, 0x40, 0x00, 0x00, 0x00, 0x00]))
     r = g.read_reply(2.0)
     if verbose: print("close:", hexdump(r, 40), file=sys.stderr)
-    # term
+    # 7) terminate
     g.send(bytes([0x60, 0x09]))
     r = g.read_reply(2.0)
     if verbose: print("term:", hexdump(r, 40), file=sys.stderr)
+
 
 
 def main():

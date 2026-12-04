@@ -1,12 +1,17 @@
 # G3Xn MIDI Protocol Research Notes
 ## Guitar Lab Binary Analysis & Protocol Investigation
 **Date:** 2026-11-24 (updated 2026-11-25)
-**Status:** Protocol CONFIRMED — read path fully verified, write path blocked by pedal USB state
+**Status:** Protocol CONFIRMED — read path verified, write path resolved 2026-12-04
 
-## 0. Quick Status (2026-11-25)
+## 0. Quick Status (2026-12-04)
 - **Read path: FULLY CONFIRMED** (list, status, disk, data read all work)
-- **Write path: PROTOCOL CORRECT** (matches Guitar Lab binary exactly) but pedal
-  rejects writes from the container's raw MIDI device (degraded USB state)
+- **Write path: RESOLVED.** The pedal was never degraded. Correct upload:
+  `60 09` (terminate, required precondition) → `60 20 01` open-for-write (creates
+  the file) → `60 05 00` ack → per-block `60 23 40 … <pack7> <crc5>` + `60 05 00`
+  → `60 21` close → `60 09` terminate. `60 24` create is always rejected and is
+  NOT required (mungewell sends it fire-and-forget and ignores the reply).
+  Verified: write_test6.log (open-w accepted after term; pack7 block accepted,
+  raw 8-bit rejected).
 - **WebMIDI tool: READY** (`index.html` — fixed fileExists, upload timing,
   error reporting). Use Chrome on the Chromebook for the actual upload.
 - **Disk: NOT full** (495 MB free of 3 GB) — no need to delete presets
