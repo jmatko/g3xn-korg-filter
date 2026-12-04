@@ -7,7 +7,7 @@
 - **Read path: FULLY CONFIRMED** (list, status, disk, data read all work)
 - **Write path: PROTOCOL CORRECT** (matches Guitar Lab binary exactly) but pedal
   rejects writes from the container's raw MIDI device (degraded USB state)
-- **WebMIDI tool: READY** (`web/verify.html` — fixed fileExists, upload timing,
+- **WebMIDI tool: READY** (`index.html` — fixed fileExists, upload timing,
   error reporting). Use Chrome on the Chromebook for the actual upload.
 - **Disk: NOT full** (495 MB free of 3 GB) — no need to delete presets
 - **Effect file: READY** (`files/XXTRVL_g3xn.ZD2`, 8017 B, Traveler filter)

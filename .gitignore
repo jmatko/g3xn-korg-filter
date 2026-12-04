@@ -7,6 +7,8 @@ __pycache__/
 dump/
 *.log
 work/
+tools/write_test*.py
 
 # Leftover local symlink to the stomphacks toolchain (effect build)
-/stomphacks/
+/stomphacks
+stomphacks

@@ -6,7 +6,7 @@ offline-testable pure JS — *not* the live write path (pedal not connected).
 
 ## mungewell/zoom-zt2 feature inventory
 
-| Feature | mungewell | web/verify.html (today) | JS needed |
+| Feature | mungewell | index.html (today) | JS needed |
 |---|---|---|---|
 | File list (wild) | `60 25`/`60 26` | ✅ read-verified | none |
 | File exists | `60 25 00 00` | ✅ read-verified | none |
@@ -46,7 +46,7 @@ offline-testable pure JS — *not* the live write path (pedal not connected).
    INF2, CCOE, DATA, PRMJ, PRME, 16-B trailer). Keep `parseZd2Header` for compat.
 3. **ZPTC**: `parseZptc(data)` (EDTB 24-B byte-reversed bitfields, PPRM/PRM2, NAME
    for v2), `midi2uEncode/Decode`, patch SysEx builders/parsers (`44`,`45`,`46`,`64 13`).
-4. **UI**: extend `web/verify.html` (or new page) — patch backup/restore, ZD2+ZIC
+4. **UI**: extend `index.html` (or new page) — patch backup/restore, ZD2+ZIC
    install, FLST_SEQ add/toggle/remove. Write path = mungewell's exact sequence,
    clearly flagged **unverified on G3Xn**.
 

@@ -17,10 +17,10 @@ User said: use direct MIDI device access, forget git for now.
    - `60 05 00` (ack)
    - `60 22 14 2F 60 00 0C 00 04 00 00 00` (read-block request)
    - `60 05 00` → **DATA reply** `60 04 22 01 00 00 04 00 <len u14 @8-9> <pack7 @10..> <crc5>`
-   (matches `web/verify.html` downloadFile). Old `tools/g3xn_client.py` used the
+   (matches `index.html` downloadFile). Old `tools/g3xn_client.py` used the
    wrong read-next → 0 bytes.
 2. **file status** `60 25 00 00 <name>` + `60 05 00` returns `60 03 <5 size bytes>`
-   (FLST_SEQ.ZT2 → `60 03 7a 7f 7f 7f 0f`), NOT `60 05 00`. So `web/verify.html`
+   (FLST_SEQ.ZT2 → `60 03 7a 7f 7f 7f 0f`), NOT `60 05 00`. So `index.html`
    `fileExists()` is WRONG for G3Xn → returns false even when the file exists.
    **This is the root cause of the "file not found on pedal: FLST_SEQ.ZT2" errors**
    in the Backup and Manage-effects buttons. Fix: treat `60 03 <size>` as exists,
@@ -39,7 +39,7 @@ Most likely a USB-MIDI link issue from the container (control traffic works,
 bulk data/writes don't).
 
 ## Next steps (when user is back)
-1. **Easiest:** use the Chromebook WebMIDI web tool (`web/verify.html`) — it has
+1. **Easiest:** use the Chromebook WebMIDI web tool (`index.html`) — it has
    working send+receive. First fix `fileExists()` (see above) so Backup /
    Manage-effects stop saying "file not found", and add a file-picker trigger
    for the Upload button (the `#uploadfile` input is display:none and the Upload

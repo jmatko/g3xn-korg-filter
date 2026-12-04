@@ -1,5 +1,8 @@
 # zoom-zt2-web — WebMIDI reimplementation of the mungewell/zoom-zt2 protocol
 
+**Live web UI → [https://jmatko.github.io/zoom-zt2-web/](https://jmatko.github.io/zoom-zt2-web/)**
+(open in Chrome/Edge with the pedal connected and WebMIDI access granted)
+
 A browser-based (WebMIDI) reimplementation of
 [mungewell/zoom-zt2](https://github.com/mungewell/zoom-zt2) — the Python
 script for installing/removing effects on Zoom G-series pedals — plus the
@@ -11,9 +14,10 @@ Everything here is about the **protocol and the tools that speak it**:
 - `web/zoom_protocol.js` — the protocol library (pack7/unpack7, CRC32, SysEx
   framing, ZD2/ZT2/ZPTC parsers, patch SysEx, the mungewell upload sequence).
   DOM-free UMD: works in the browser and under Node.
-- `web/verify.html` — the WebMIDI web UI: connect to the pedal from Chrome,
-  list files, download, upload, status/disk, effect-sequence (FLST_SEQ.ZT2)
-  backup and install/uninstall.
+- `index.html` (repo root, served at
+  <https://jmatko.github.io/zoom-zt2-web/>) — the WebMIDI web UI: connect to
+  the pedal from Chrome, list files, download, upload, status/disk,
+  effect-sequence (FLST_SEQ.ZT2) backup and install/uninstall.
 - `test/protocol_test.js` — offline test suite for the protocol library
   (`node test/protocol_test.js`), with fixtures in `test/fixtures/`.
 - `tools/` — raw-device (ALSA) Python clients and the Guitar Lab / Wine /
@@ -26,9 +30,10 @@ low-pass filter) lives in the companion repo
 
 ## Quick start (web UI)
 
-1. Open `web/verify.html` in Chrome (WebMIDI requires Chrome/Edge; the pedal
-   must be connected and visible to the browser — on ChromeOS the G3Xn shows
-   up via WebMIDI even though Crostini does not see it).
+1. Open <https://jmatko.github.io/zoom-zt2-web/> (or `index.html` from a
+   checkout) in Chrome (WebMIDI requires Chrome/Edge; the pedal must be
+   connected and visible to the browser — on ChromeOS the G3Xn shows up via
+   WebMIDI even though Crostini does not see it).
 2. Click **Connect** and grant MIDI access.
 3. Use the cards: file list → download → upload → effect manager
    (FLST_SEQ backup / install / uninstall).
@@ -58,7 +63,8 @@ with the mungewell file-protocol command set (`60 25`/`60 26` list,
 ## Repository layout
 
 ```
-web/            zoom_protocol.js (library) + verify.html (WebMIDI UI)
+index.html      WebMIDI UI (served at the repo root by GitHub Pages)
+web/            zoom_protocol.js (DOM-free protocol library)
 test/           protocol_test.js + fixtures/ (ZT2, ZPTC golden files)
 tools/          g3xn_raw.py (raw-device client), upload_diag.py (round-trip
                 diagnostic), g3xn_inspect.py, g3xn_upload.py, MIDI

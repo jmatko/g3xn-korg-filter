@@ -76,7 +76,7 @@ The write path is blocked by the pedal's error state. All write commands
 
 Possible solutions:
 1. Power-cycle the pedal before uploading
-2. Use the WebMIDI tool (web/verify.html) which runs in a browser
+2. Use the WebMIDI tool (index.html) which runs in a browser
 3. Find a SysEx command that resets the pedal's error state
 
 ## Files
