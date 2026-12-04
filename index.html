@@ -117,6 +117,19 @@
 
   <div class="card">
     <div class="row">
+      <button id="selftest" class="ghost" disabled>6 · Protocol self-test (safe scratch file)</button>
+      <button id="selftestcopy" class="ghost" disabled>Copy report</button>
+    </div>
+    <div class="dim" style="font-size:12.5px; margin-top:8px">
+      Runs the full write&rarr;read&rarr;delete round-trip on a throwaway <code>SELFTST.BIN</code>
+      (never touches FLST_SEQ or your effects), logs every raw SysEx reply, and reports which block
+      encoding the pedal uses (pack7 vs raw 8-bit), the exact status replies, and FLST_SEQ size. Cleans up after itself.
+    </div>
+    <pre id="selftestreport" style="display:none; margin-top:10px; font-family:ui-monospace,Menlo,Consolas,monospace; font-size:12px; background:#0b0e13; border-radius:8px; padding:10px; white-space:pre-wrap"></pre>
+  </div>
+
+  <div class="card">
+    <div class="row">
       <span class="dim">SysEx log</span>
       <button id="copylog" class="ghost" style="margin-left:auto">Copy log</button>
       <button id="clearlog" class="ghost">Clear</button>
@@ -283,6 +296,180 @@ async function uploadFile(name, data){
   return true;
 }
 
+// ---- Protocol self-test (safe scratch file, for remote diagnosis) ----
+// Writes a throwaway SELFTST.BIN, reads it back, byte-compares, deletes it.
+// Never touches FLST_SEQ.ZT2 or any effect file. Emits a copy-pasteable report.
+const ST_NAME = 'SELFTST.BIN';
+const ST_PAYLOAD = (()=>{ const a=new Uint8Array(1000); for(let i=0;i<a.length;i++) a[i]=(i*31+7)&0xFF; return a; })();
+
+function hexBytes(b, n){ return Array.from(b, x=>x.toString(16).padStart(2,'0')).slice(0,n).join(' '); }
+
+// Minimal read of a whole file (mirrors downloadFile) but records raw reply
+// headers for the report. Returns {data, blocks:[{n, hdr, crcOk}]}.
+async function selftestRead(name, report){
+  const c = new TextEncoder().encode(name + '\x00');
+  await request(new Uint8Array([0x60,0x20,0x02,0,0,0,0,0,0,0,0,0, ...c]));
+  const chunks = [], blocks = [];
+  let guard = 0;
+  while(guard++ < 5000){
+    await request(new Uint8Array([0x60,0x05,0x00]));
+    await request(new Uint8Array([0x60,0x22,0x14,0x2F,0x60,0x00,0x0C,0x00,0x04,0x00,0x00,0x00]));
+    const r = await request(new Uint8Array([0x60,0x05,0x00]));
+    if(!r || r[1]!==0x04) break;
+    const n = (r[6]<<7) | r[5];
+    if(n===0) break;
+    const packedLen = n + Math.ceil(n/7);
+    const packed = r.slice(7, 7+packedLen);
+    const raw = P.unpack7(packed, n);
+    const L = r.length;
+    const stored = (r[L-5] | (r[L-4]<<7) | (r[L-3]<<14) | (r[L-2]<<21) | ((r[L-1]&0x0F)<<28)) >>> 0;
+    const crcOk = ((stored ^ 0xFFFFFFFF)>>>0) === P.crc32(raw);
+    blocks.push({n, hdr: hexBytes(r, 12), crcOk});
+    chunks.push(raw);
+    if(!crcOk) throw new Error('block CRC mismatch (block '+blocks.length+', n='+n+')');
+    if(raw.length !== n) throw new Error('short block: expected '+n+' got '+raw.length);
+  }
+  await request(new Uint8Array([0x60,0x21,0x40,0x00,0x00,0x00,0x00])).catch(()=>{});
+  await request(new Uint8Array([0x60,0x09])).catch(()=>{});
+  report.push('    read blocks: ' + blocks.map(b=>'['+b.n+'B crc'+(b.crcOk?'ok':'BAD')+' hdr='+b.hdr+']').join(' '));
+  const out = new Uint8Array(chunks.reduce((a,c)=>a+c.length,0));
+  let off=0; for(const c2 of chunks){ out.set(c2,off); off+=c2.length; }
+  return out;
+}
+
+// Upload with a chosen block encoding: 'pack7' (mungewell) or 'raw' (8-bit, no pack7).
+async function selftestUpload(name, data, enc, report){
+  const c = new TextEncoder().encode(name + '\x00');
+  const cr = await request(new Uint8Array([0x60,0x24, ...c]));
+  report.push('  create: '+hexBytes(cr||[],10)+(cr&&cr[1]===0x04?'  [OK]':'  [REJECTED]'));
+  if(cr && cr[1]!==0x04) return false;
+  await delay(250);
+  const ow = await request(new Uint8Array([0x60,0x20,0x01,0,0,0,0,0,0,0,0,0, ...c]));
+  report.push('  open-w: '+hexBytes(ow||[],10)+(ow&&ow[1]===0x04?'  [OK]':'  [REJECTED]'));
+  if(ow && ow[1]!==0x04) return false;
+  await delay(250);
+  await request(new Uint8Array([0x60,0x05,0x00]));
+  await delay(250);
+  let off = 0, blk = 0, ok = true;
+  while(off < data.length){
+    const len = Math.min(512, data.length - off);
+    const block = data.subarray(off, off+len);
+    const body = (enc==='pack7') ? P.pack7(block) : new Uint8Array(block);
+    const crc = P.checksum5(block);
+    const pkt = new Uint8Array([0x60,0x23,0x40,0x00,0x00,0x00,0x00, len&0x7F, (len>>7)&0x7F, 0x00,0x00,0x00]);
+    const out = new Uint8Array(pkt.length + body.length + crc.length);
+    out.set(pkt,0); out.set(body, pkt.length); out.set(crc, pkt.length+body.length);
+    const wr = await request(out);
+    const good = wr && wr[0]===0x60 && wr[1]===0x04;
+    report.push('  block '+blk+' ('+len+'B): '+hexBytes(wr||[],10)+(good?'  [OK]':'  [REJECTED]'));
+    if(!good) ok = false;
+    if(!good) break;
+    await request(new Uint8Array([0x60,0x05,0x00]));
+    off += len; blk++;
+    await delay(250);
+  }
+  await request(new Uint8Array([0x60,0x21,0x40,0x00,0x00,0x00,0x00])).catch(()=>{});
+  await delay(250);
+  await request(new Uint8Array([0x60,0x09])).catch(()=>{});
+  return ok;
+}
+
+async function runSelfTest(){
+  const report = [];
+  const t0 = new Date().toISOString();
+  report.push('=== G3Xn PROTOCOL SELF-TEST ' + t0 + ' ===');
+  report.push('port: ' + port.name);
+  const fail = [];
+  try{
+    // [1] disk usage (read-only)
+    try{
+      const r = await request(new Uint8Array([0x60,0x29,0x00,0x00,0x00,0x00,0x00]));
+      report.push('[1] disk usage reply: ' + hexBytes(r||[],24));
+    }catch(e){ fail.push('disk: '+e.message); }
+
+    // [2] status replies: known-existing vs known-missing (read-only)
+    for(const nm of ['FLST_SEQ.ZT2','NOPE123.BIN']){
+      try{
+        const c = new TextEncoder().encode(nm + '\x00');
+        const r = await request(new Uint8Array([0x60,0x25,0x00,0x00, ...c]));
+        report.push('[2] status '+nm+': ' + hexBytes(r||[],20) + (r&&r[1]===0x04?'  [EXISTS]':r&&r[1]===0x03?'  [MISSING]':'  [?status 0x'+(r?r[1].toString(16):'--')+')'));
+      }catch(e){ fail.push('status '+nm+': '+e.message); }
+    }
+
+    // [3] ensure scratch file is gone to start
+    if(await fileExists(ST_NAME)){
+      const r = await deleteFile(ST_NAME);
+      report.push('[3] leftover '+ST_NAME+' deleted: ' + hexBytes(r||[],10));
+    } else { report.push('[3] scratch '+ST_NAME+' not present (clean start)'); }
+
+    // [4] upload with pack7+crc5 (mungewell encoding), read back, compare
+    let encResult = 'UNKNOWN';
+    try{
+      report.push('[4] upload '+ST_PAYLOAD.length+'B as '+ST_NAME+' (pack7+crc5):');
+      const up = await selftestUpload(ST_NAME, ST_PAYLOAD, 'pack7', report);
+      if(!up) throw new Error('pack7 upload rejected');
+      const back = await selftestRead(ST_NAME, report);
+      if(back.length !== ST_PAYLOAD.length) throw new Error('read-back size mismatch: '+back.length+' vs '+ST_PAYLOAD.length);
+      let firstDiff = -1;
+      for(let i=0;i<back.length;i++){ if(back[i]!==ST_PAYLOAD[i]){ firstDiff=i; break; } }
+      if(firstDiff < 0){
+        encResult = 'pack7+crc5 CONFIRMED (round-trip byte-identical, '+back.length+'B)';
+      } else {
+        report.push('    MISMATCH at byte '+firstDiff+': sent='+hexBytes(ST_PAYLOAD.slice(firstDiff,firstDiff+16),16)+' got='+hexBytes(back.slice(firstDiff,firstDiff+16),16));
+        // [5] try raw 8-bit encoding as the alternative hypothesis
+        report.push('[5] retry upload with raw 8-bit blocks (no pack7):');
+        const up2 = await selftestUpload(ST_NAME, ST_PAYLOAD, 'raw', report);
+        if(!up2) throw new Error('raw upload rejected too');
+        const back2 = await selftestRead(ST_NAME, report);
+        let fd2 = -1;
+        for(let i=0;i<Math.min(back2.length,ST_PAYLOAD.length);i++){ if(back2[i]!==ST_PAYLOAD[i]){ fd2=i; break; } }
+        if(back2.length===ST_PAYLOAD.length && fd2<0) encResult = 'RAW 8-BIT CONFIRMED (round-trip byte-identical, '+back2.length+'B)';
+        else encResult = 'NEITHER ENCODING ROUND-TRIPS (pack7 diff@'+firstDiff+'; raw diff@'+fd2+')';
+      }
+    }catch(e){ encResult = 'UPLOAD PATH FAILED: '+e.message; fail.push('upload: '+e.message); }
+    report.push('    => ' + encResult);
+
+    // [6] FLST_SEQ.ZT2 size from a real read (read-only, first block header only)
+    //     status reply already logged in [2]; also grab the reported size field.
+    try{
+      const c = new TextEncoder().encode('FLST_SEQ.ZT2' + '\x00');
+      const r = await request(new Uint8Array([0x60,0x25,0x00,0x00, ...c]));
+      if(r && r[1]===0x04){
+        // size field position per notes: after the name in the entry; log the whole reply
+        report.push('[6] FLST_SEQ entry (full): ' + hexBytes(r, 40));
+      }
+    }catch(e){ report.push('[6] FLST_SEQ entry: '+e.message); }
+
+  }catch(e){ fail.push('selftest: '+e.message); }
+  finally{
+    // [7] ALWAYS clean up the scratch file
+    try{
+      if(await fileExists(ST_NAME)){
+        const r = await deleteFile(ST_NAME);
+        const gone = !(await fileExists(ST_NAME));
+        report.push('[7] cleanup: delete '+ST_NAME+' -> '+hexBytes(r||[],10)+' ; gone='+(gone?'yes':'NO — manual delete needed'));
+        if(!gone) fail.push('cleanup: scratch file still present');
+      } else { report.push('[7] cleanup: scratch file absent (nothing to delete)'); }
+    }catch(e){ fail.push('cleanup: '+e.message); }
+  }
+  report.push('=== SUMMARY: ' + (fail.length ? 'FAILURES: '+fail.join(' | ') : 'ALL STEPS OK') + ' ===');
+  report.push('write-encoding: ' + encResult);
+  const txt = report.join('\n');
+  window._selftestReport = txt;
+  const pre = $('selftestreport'); pre.textContent = txt; pre.style.display='block';
+  log('self-test done: ' + (fail.length ? fail.length+' failure(s)' : 'all ok'));
+}
+
+$('selftest').onclick = async ()=>{
+  const btn = $('selftest'); btn.disabled = true;
+  $('selftestreport').style.display='none'; $('selftestcopy').disabled = true;
+  try{ await runSelfTest(); $('selftestcopy').disabled = false; }
+  catch(e){ log('self-test error: '+e.message); }
+  finally{ btn.disabled = false; }
+};
+$('selftestcopy').onclick = ()=>{ navigator.clipboard.writeText(window._selftestReport||''); };
+
+
 // Effect group id -> human name (mungewell ZT2 Group enum).
 const GROUP_NAMES = {1:'DYNAMICS',2:'FILTER',3:'DRIVE',4:'AMP',5:'CABINET',6:'MODULATION',7:'SFX',8:'DELAY',9:'REVERB',11:'PEDAL',20:'AG_MODEL',29:'ACOUSTIC',30:'RHYTHM',31:'LOOPER'};
 function groupLabel(g){ return GROUP_NAMES[g] || ('0x'+g.toString(16)); }
@@ -323,7 +510,7 @@ $('connect').onclick = async ()=>{
     // also listen on output in case replies come back on the same port
     out.onmidimessage = onMidi;
     setConn('connected: '+out.name, 'ok');
-    ['list','download','verify','disk','delselected','seqload','seqbackup','upload','dlpick','dlsel','dlzd2','dlbyname'].forEach(id=>$(id).disabled=false);
+    ['list','download','verify','disk','delselected','seqload','seqbackup','upload','dlpick','dlsel','dlzd2','dlbyname','selftest'].forEach(id=>$(id).disabled=false);
     log('connected to ' + out.name);
   }catch(e){ setConn('error: '+e.message, 'err'); log('connect error: '+e.message); }
 };
@@ -639,7 +826,7 @@ function stampFile(prefix, ext){
   return prefix+'_'+d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate())+'_'+p(d.getHours())+'-'+p(d.getMinutes())+'-'+p(d.getSeconds())+ext;
 }
 
-const DL_BUTTONS = ['list','download','verify','disk','delselected','seqload','seqbackup','upload','dlpick','dlsel','dlzd2','dlbyname'];
+const DL_BUTTONS = ['list','download','verify','disk','delselected','seqload','seqbackup','upload','dlpick','dlsel','dlzd2','dlbyname','selftest'];
 let dlCancel = false, dlBusy = false;
 function setDlBusy(b){
   dlBusy = b;
