@@ -121,8 +121,9 @@
       <button id="selftestcopy" class="ghost" disabled>Copy report</button>
     </div>
     <div class="dim" style="font-size:12.5px; margin-top:8px">
-      Runs the full write&rarr;read&rarr;delete round-trip on a throwaway <code>SELFTST.BIN</code>
-      (never touches FLST_SEQ or your effects), logs every raw SysEx reply, and reports which block
+      Probes which file extensions the pedal will create (<code>.ZIC</code> / <code>.ZIR</code> / <code>.ZD2</code> / <code>.BIN</code>),
+      then runs a full write&rarr;read&rarr;delete round-trip on the first one it accepts
+      (never touches FLST_SEQ or your effects). Logs every raw SysEx reply and reports which block
       encoding the pedal uses (pack7 vs raw 8-bit), the exact status replies, and FLST_SEQ size. Cleans up after itself.
     </div>
     <pre id="selftestreport" style="display:none; margin-top:10px; font-family:ui-monospace,Menlo,Consolas,monospace; font-size:12px; background:#0b0e13; border-radius:8px; padding:10px; white-space:pre-wrap"></pre>
@@ -299,10 +300,29 @@ async function uploadFile(name, data){
 // ---- Protocol self-test (safe scratch file, for remote diagnosis) ----
 // Writes a throwaway SELFTST.BIN, reads it back, byte-compares, deletes it.
 // Never touches FLST_SEQ.ZT2 or any effect file. Emits a copy-pasteable report.
-const ST_NAME = 'SELFTST.BIN';
+// v2: probes create across the real effect extensions (mungewell only ever
+// uploads .ZD2/.ZIC/.ZIR/.ZT2 — the v1 .BIN scratch was rejected with -6, so
+// the pedal may refuse unknown extensions). First accepted name gets the full
+// round-trip; the rest are create+delete probes. .BIN kept as a control.
+const ST_NAMES = ['SELFTST.ZIC','SELFTST.ZIR','SELFTST.ZD2','SELFTST.BIN'];
 const ST_PAYLOAD = (()=>{ const a=new Uint8Array(1000); for(let i=0;i<a.length;i++) a[i]=(i*31+7)&0xFF; return a; })();
 
 function hexBytes(b, n){ return Array.from(b, x=>x.toString(16).padStart(2,'0')).slice(0,n).join(' '); }
+
+async function stCreate(name, report){
+  const c = new TextEncoder().encode(name + '\x00');
+  const r = await request(new Uint8Array([0x60,0x24, ...c])).catch(e=>({err:e.message}));
+  const ok = !!(r && r[0]===0x60 && r[1]===0x04);
+  report.push('  create: '+hexBytes(r||[],10)+(ok?'  [OK]':'  [REJECTED]'));
+  return ok;
+}
+
+async function stDelete(name, report){
+  const r = await deleteFile(name).catch(e=>({err:e.message}));
+  const gone = !(await fileExists(name));
+  report.push('  delete: '+hexBytes(r||[],10)+' ; gone='+(gone?'yes':'NO'));
+  return gone;
+}
 
 // Minimal read of a whole file (mirrors downloadFile) but records raw reply
 // headers for the report. Returns {data, blocks:[{n, hdr, crcOk}]}.
@@ -338,15 +358,27 @@ async function selftestRead(name, report){
 }
 
 // Upload with a chosen block encoding: 'pack7' (mungewell) or 'raw' (8-bit, no pack7).
-async function selftestUpload(name, data, enc, report){
+// `precreated` = the file already exists (created in step [3]); open it directly.
+// If open-write is rejected, fall back to delete(60 24)+create(60 24)+open-write so
+// the test works under BOTH possible `60 24` semantics (create-only vs toggle).
+async function selftestUpload(name, data, enc, report, precreated){
   const c = new TextEncoder().encode(name + '\x00');
-  const cr = await request(new Uint8Array([0x60,0x24, ...c]));
-  report.push('  create: '+hexBytes(cr||[],10)+(cr&&cr[1]===0x04?'  [OK]':'  [REJECTED]'));
-  if(cr && cr[1]!==0x04) return false;
-  await delay(250);
-  const ow = await request(new Uint8Array([0x60,0x20,0x01,0,0,0,0,0,0,0,0,0, ...c]));
+  const openWrite = ()=>request(new Uint8Array([0x60,0x20,0x01,0,0,0,0,0,0,0,0,0, ...c]));
+  let ow = await openWrite();
   report.push('  open-w: '+hexBytes(ow||[],10)+(ow&&ow[1]===0x04?'  [OK]':'  [REJECTED]'));
-  if(ow && ow[1]!==0x04) return false;
+  if(!(ow && ow[1]===0x04)){
+    // fallback: delete then create (handles 60 24 = toggle / delete-if-exists)
+    report.push('  open-w rejected -> delete+create retry');
+    const d1 = await request(new Uint8Array([0x60,0x24, ...c])).catch(()=>null);
+    report.push('  delete: '+hexBytes(d1||[],10));
+    await delay(150);
+    const cr = await request(new Uint8Array([0x60,0x24, ...c])).catch(()=>null);
+    report.push('  create: '+hexBytes(cr||[],10)+(cr&&cr[1]===0x04?'  [OK]':'  [REJECTED]'));
+    await delay(150);
+    ow = await openWrite();
+    report.push('  open-w: '+hexBytes(ow||[],10)+(ow&&ow[1]===0x04?'  [OK]':'  [REJECTED]'));
+    if(!(ow && ow[1]===0x04)) return false;
+  }
   await delay(250);
   await request(new Uint8Array([0x60,0x05,0x00]));
   await delay(250);
@@ -377,9 +409,11 @@ async function selftestUpload(name, data, enc, report){
 async function runSelfTest(){
   const report = [];
   const t0 = new Date().toISOString();
-  report.push('=== G3Xn PROTOCOL SELF-TEST ' + t0 + ' ===');
+  report.push('=== G3Xn PROTOCOL SELF-TEST v2 ' + t0 + ' ===');
   report.push('port: ' + port.name);
   const fail = [];
+  let encResult = 'NOT REACHED (no extension accepted create)';
+  const accepted = [];
   try{
     // [1] disk usage (read-only)
     try{
@@ -396,63 +430,72 @@ async function runSelfTest(){
       }catch(e){ fail.push('status '+nm+': '+e.message); }
     }
 
-    // [3] ensure scratch file is gone to start
-    if(await fileExists(ST_NAME)){
-      const r = await deleteFile(ST_NAME);
-      report.push('[3] leftover '+ST_NAME+' deleted: ' + hexBytes(r||[],10));
-    } else { report.push('[3] scratch '+ST_NAME+' not present (clean start)'); }
+    // [3] create probe per extension: status(absent?) -> create -> log raw reply
+    report.push('[3] create probe (60 24) per extension:');
+    for(const nm of ST_NAMES){
+      try{
+        const c = new TextEncoder().encode(nm + '\x00');
+        const st = await request(new Uint8Array([0x60,0x25,0x00,0x00, ...c])).catch(()=>null);
+        report.push('  '+nm+' pre-status: '+hexBytes(st||[],12)+(st&&st[1]===0x03?'  [absent]':'  [PRESENT — cleaning]'));
+        if(st && st[1]===0x04) await stDelete(nm, report);
+        const ok = await stCreate(nm, report);
+        if(ok) accepted.push(nm);
+      }catch(e){ report.push('  '+nm+' probe error: '+e.message); }
+    }
+    report.push('    accepted: ' + (accepted.length?accepted.join(', '):'NONE') + '   rejected: ' + (ST_NAMES.length-accepted.length));
 
-    // [4] upload with pack7+crc5 (mungewell encoding), read back, compare
-    let encResult = 'UNKNOWN';
-    try{
-      report.push('[4] upload '+ST_PAYLOAD.length+'B as '+ST_NAME+' (pack7+crc5):');
-      const up = await selftestUpload(ST_NAME, ST_PAYLOAD, 'pack7', report);
-      if(!up) throw new Error('pack7 upload rejected');
-      const back = await selftestRead(ST_NAME, report);
-      if(back.length !== ST_PAYLOAD.length) throw new Error('read-back size mismatch: '+back.length+' vs '+ST_PAYLOAD.length);
-      let firstDiff = -1;
-      for(let i=0;i<back.length;i++){ if(back[i]!==ST_PAYLOAD[i]){ firstDiff=i; break; } }
-      if(firstDiff < 0){
-        encResult = 'pack7+crc5 CONFIRMED (round-trip byte-identical, '+back.length+'B)';
-      } else {
-        report.push('    MISMATCH at byte '+firstDiff+': sent='+hexBytes(ST_PAYLOAD.slice(firstDiff,firstDiff+16),16)+' got='+hexBytes(back.slice(firstDiff,firstDiff+16),16));
-        // [5] try raw 8-bit encoding as the alternative hypothesis
-        report.push('[5] retry upload with raw 8-bit blocks (no pack7):');
-        const up2 = await selftestUpload(ST_NAME, ST_PAYLOAD, 'raw', report);
-        if(!up2) throw new Error('raw upload rejected too');
-        const back2 = await selftestRead(ST_NAME, report);
-        let fd2 = -1;
-        for(let i=0;i<Math.min(back2.length,ST_PAYLOAD.length);i++){ if(back2[i]!==ST_PAYLOAD[i]){ fd2=i; break; } }
-        if(back2.length===ST_PAYLOAD.length && fd2<0) encResult = 'RAW 8-BIT CONFIRMED (round-trip byte-identical, '+back2.length+'B)';
-        else encResult = 'NEITHER ENCODING ROUND-TRIPS (pack7 diff@'+firstDiff+'; raw diff@'+fd2+')';
-      }
-    }catch(e){ encResult = 'UPLOAD PATH FAILED: '+e.message; fail.push('upload: '+e.message); }
+    // [4] full round-trip on the first accepted name (pack7, fallback raw)
+    if(accepted.length){
+      const nm = accepted[0];
+      try{
+        report.push('[4] upload '+ST_PAYLOAD.length+'B as '+nm+' (pack7+crc5):');
+        const up = await selftestUpload(nm, ST_PAYLOAD, 'pack7', report, true);
+        if(!up) throw new Error('pack7 upload rejected');
+        const back = await selftestRead(nm, report);
+        if(back.length !== ST_PAYLOAD.length) throw new Error('read-back size mismatch: '+back.length+' vs '+ST_PAYLOAD.length);
+        let firstDiff = -1;
+        for(let i=0;i<back.length;i++){ if(back[i]!==ST_PAYLOAD[i]){ firstDiff=i; break; } }
+        if(firstDiff < 0){
+          encResult = 'pack7+crc5 CONFIRMED (round-trip byte-identical, '+back.length+'B, '+nm+')';
+        } else {
+          report.push('    MISMATCH at byte '+firstDiff+': sent='+hexBytes(ST_PAYLOAD.slice(firstDiff,firstDiff+16),16)+' got='+hexBytes(back.slice(firstDiff,firstDiff+16),16));
+          // [5] try raw 8-bit encoding as the alternative hypothesis
+          report.push('[5] retry upload with raw 8-bit blocks (no pack7):');
+          const up2 = await selftestUpload(nm, ST_PAYLOAD, 'raw', report, false);
+          if(!up2) throw new Error('raw upload rejected too');
+          const back2 = await selftestRead(nm, report);
+          let fd2 = -1;
+          for(let i=0;i<Math.min(back2.length,ST_PAYLOAD.length);i++){ if(back2[i]!==ST_PAYLOAD[i]){ fd2=i; break; } }
+          if(back2.length===ST_PAYLOAD.length && fd2<0) encResult = 'RAW 8-BIT CONFIRMED (round-trip byte-identical, '+back2.length+'B, '+nm+')';
+          else encResult = 'NEITHER ENCODING ROUND-TRIPS (pack7 diff@'+firstDiff+'; raw diff@'+fd2+')';
+        }
+      }catch(e){ encResult = 'UPLOAD PATH FAILED: '+e.message; fail.push('upload: '+e.message); }
+    }
     report.push('    => ' + encResult);
 
-    // [6] FLST_SEQ.ZT2 size from a real read (read-only, first block header only)
-    //     status reply already logged in [2]; also grab the reported size field.
+    // [6] FLST_SEQ.ZT2 status entry (read-only) — full reply for the size field
     try{
       const c = new TextEncoder().encode('FLST_SEQ.ZT2' + '\x00');
       const r = await request(new Uint8Array([0x60,0x25,0x00,0x00, ...c]));
-      if(r && r[1]===0x04){
-        // size field position per notes: after the name in the entry; log the whole reply
-        report.push('[6] FLST_SEQ entry (full): ' + hexBytes(r, 40));
-      }
+      if(r && r[1]===0x04) report.push('[6] FLST_SEQ entry (full): ' + hexBytes(r, 40));
+      else report.push('[6] FLST_SEQ entry: '+hexBytes(r||[],20));
     }catch(e){ report.push('[6] FLST_SEQ entry: '+e.message); }
 
   }catch(e){ fail.push('selftest: '+e.message); }
   finally{
-    // [7] ALWAYS clean up the scratch file
+    // [7] ALWAYS clean up every scratch name that exists
     try{
-      if(await fileExists(ST_NAME)){
-        const r = await deleteFile(ST_NAME);
-        const gone = !(await fileExists(ST_NAME));
-        report.push('[7] cleanup: delete '+ST_NAME+' -> '+hexBytes(r||[],10)+' ; gone='+(gone?'yes':'NO — manual delete needed'));
-        if(!gone) fail.push('cleanup: scratch file still present');
-      } else { report.push('[7] cleanup: scratch file absent (nothing to delete)'); }
+      for(const nm of ST_NAMES){
+        if(await fileExists(nm)){
+          const gone = await stDelete(nm, report);
+          if(!gone) fail.push('cleanup: '+nm+' still present — delete it manually');
+        }
+      }
+      report.push('[7] cleanup: all scratch names checked/removed');
     }catch(e){ fail.push('cleanup: '+e.message); }
   }
   report.push('=== SUMMARY: ' + (fail.length ? 'FAILURES: '+fail.join(' | ') : 'ALL STEPS OK') + ' ===');
+  report.push('accepted-extensions: ' + (accepted.join(', ')||'NONE'));
   report.push('write-encoding: ' + encResult);
   const txt = report.join('\n');
   window._selftestReport = txt;
